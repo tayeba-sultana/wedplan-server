@@ -200,7 +200,27 @@ test('multipart forwards the server key and rejects disguised text', async t => 
   });
   const form = new FormData();
   form.append('image', new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' }), 'a.png');
-  await call('uploads/image', 'vendor', 'POST', form, 201);
+  await call('uploads/image', null, 'POST', form, 401);
+  const { url } = await call('uploads/image', 'customer', 'POST', form, 201);
+  assert.equal(url, 'https://example.org/test.png');
+  const { user } = await call('profile', 'customer', 'PATCH', { image: url });
+  const saved = rows.user.find(row => String(row._id) === user.id);
+  assert.equal(saved.image, url);
+  assert.equal(saved.avatarUrl, url);
+
+  const uploaded = await call('uploads/image', 'vendor', 'POST', form, 201);
+  const { service } = await call('vendor/services', 'vendor', 'POST', {
+    name: 'Studio', category: 'photography', location: 'Dhaka', price: 12000,
+    description: 'Studio photography', images: [uploaded.url],
+  }, 201);
+  assert.deepEqual(service.images, [uploaded.url]);
+  const images = ['https://example.org/cover.jpg', uploaded.url];
+  await call('vendor/services/' + service.id, 'vendor', 'PATCH', { images });
+  assert.deepEqual(rows.services.find(row => String(row._id) === service.id).images, images);
+
+  const oversized = new FormData();
+  oversized.set('image', new Blob([Buffer.alloc(5 * 1024 * 1024 + 1)], { type: 'image/png' }), 'big.png');
+  await call('uploads/image', 'vendor', 'POST', oversized, 413);
   await call('uploads/image', 'vendor', 'POST', { image: 'dGVzdA==', mimeType: 'image/png' }, 400);
 });
 
