@@ -74,6 +74,7 @@ async function createCustomerBooking(req, res) {
   const existingActive = await bookingsCol.findOne({
     customerId,
     serviceId: String(serviceId),
+    eventDate,
     status: { $in: ACTIVE_BOOKING_STATUSES },
   });
   if (existingActive) {

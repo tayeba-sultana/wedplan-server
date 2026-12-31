@@ -234,13 +234,25 @@ async function listAdminTransactions(req, res) {
   const skip = (pageNum - 1) * limitNum;
   const [items, total] = await Promise.all([
     txCol.find(filter, { projection: {
-      transactionId: 1, provider: 1, bookingId: 1, vendorId: 1, customerId: 1,
+      transactionId: 1, provider: 1, bookingId: 1, vendorId: 1, customerId: 1, plan: 1,
       amount: 1, currency: 1, status: 1, createdAt: 1, updatedAt: 1
     } }).sort({ createdAt: -1 }).skip(skip).limit(limitNum).toArray(),
     txCol.countDocuments(filter),
   ]);
+  const vendorIds = [...new Set(items.map(t => t.vendorId).filter(Boolean))];
+  const vendors = vendorIds.length ? await getCollection('user').find(
+    { _id: { $in: vendorIds.map(id => new ObjectId(id)) } },
+    { projection: { name: 1, email: 1, businessName: 1 } }
+  ).toArray() : [];
+  const vendorMap = new Map(vendors.map(v => [String(v._id), v]));
   return ok(res, {
-    transactions: items.map((t) => { const { _id, ...rest } = t; return { id: String(_id), ...rest }; }),
+    transactions: items.map((t) => {
+      const { _id, ...rest } = t;
+      const vendor = vendorMap.get(String(t.vendorId));
+      return { id: String(_id), ...rest, vendor: vendor ? {
+        id: String(vendor._id), name: vendor.businessName || vendor.name || '', email: vendor.email || '',
+      } : null };
+    }),
     pagination: { total, page: pageNum, limit: limitNum, totalPages: Math.max(1, Math.ceil(total / limitNum)) },
   });
 }

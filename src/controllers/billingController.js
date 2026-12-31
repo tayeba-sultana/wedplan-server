@@ -309,7 +309,7 @@ async function applyBilling(type, obj, eventId, created, sessionId) {
     const expiresAt = new Date(line.period.end * 1000);
     await transactions.insertOne({
       _id, transactionId: obj.id, eventId: eventId ?? null, subscriptionId: sub, vendorId,
-      provider: 'Stripe test', amount: amount / 100, currency: 'BDT', status: 'paid',
+      provider: 'Stripe test', plan, amount: amount / 100, currency: 'BDT', status: 'paid',
       createdAt: new Date(created * 1000), updatedAt: new Date(),
     }, { session });
     if (expiresAt <= new Date() || expiresAt <= user.subscriptionExpiresAt) return;
