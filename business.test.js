@@ -306,10 +306,16 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   });
   delete process.env.STRIPE_SECRET_KEY;
   await call(path, 'vendor', 'POST', {}, 503);
-  Object.assign(process.env, env, { STRIPE_SECRET_KEY: 'sk_live_disabled' });
-  await call(path, 'vendor', 'POST', {}, 503);
-  assert.equal((await call('vendor/subscription', 'vendor')).available, false);
   Object.assign(process.env, env);
+  for (const prefix of ['sk_live_', 'rk_live_', 'rkcs_live_', 'pk_test_']) {
+    process.env.STRIPE_SECRET_KEY = prefix + 'a'.repeat(24);
+    await call(path, 'vendor', 'POST', {}, 503);
+    assert.equal((await call('vendor/subscription', 'vendor')).available, false);
+  }
+  for (const prefix of ['sk_test_', 'rk_test_', 'rkcs_test_']) {
+    process.env.STRIPE_SECRET_KEY = prefix + 'a'.repeat(24);
+    assert.equal((await call('vendor/subscription', 'vendor')).available, true);
+  }
   let metadata;
   t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async (input, options) => {
     assert.equal(input.mode, 'subscription');

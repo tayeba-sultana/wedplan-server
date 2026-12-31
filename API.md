@@ -90,7 +90,7 @@ Run npm test for isolated route checks. Run npm run seed with a reachable develo
 ### Setup
 
 1. Use a Stripe sandbox with BDT card payments supported, and MongoDB Atlas or a replica set for atomic billing writes. Set the first CLIENT_URL origin to the client, such as http://localhost:3000.
-2. In the server .env set STRIPE_SECRET_KEY to the sandbox sk_test_ key, STRIPE_PREMIUM_CURRENCY=bdt and STRIPE_PREMIUM_AMOUNT=50000. Keep secrets out of client variables.
+2. In the server .env set STRIPE_SECRET_KEY to a sandbox key (sk_test_, rk_test_ or rkcs_test_) with permission to create Checkout Sessions. Set STRIPE_PREMIUM_CURRENCY=bdt and STRIPE_PREMIUM_AMOUNT=50000. Keep secrets out of client variables.
 3. Forward test events to the Express server. For local development use the Stripe CLI with the sandbox account.
 
 ```sh

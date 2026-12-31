@@ -14,7 +14,7 @@ const plan = 'wedplan-premium-monthly';
 function configured() {
   const { STRIPE_SECRET_KEY: key, STRIPE_WEBHOOK_SECRET: secret,
     STRIPE_PREMIUM_CURRENCY, STRIPE_PREMIUM_AMOUNT } = process.env;
-  return /^sk_test_[a-zA-Z0-9]{16,}$/.test(key || '') &&
+  return /^(?:sk|rk|rkcs)_test_[a-zA-Z0-9]{16,}$/.test(key || '') &&
     /^whsec_[a-zA-Z0-9]{16,}$/.test(secret || '') &&
     (STRIPE_PREMIUM_CURRENCY ?? currency) === currency &&
     Number(STRIPE_PREMIUM_AMOUNT ?? amount) === amount;
