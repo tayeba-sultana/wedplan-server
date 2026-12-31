@@ -9,6 +9,7 @@ module.exports = {
       environment: env,
       endpoints: {
         health: '/health',
+        me: '/api/auth/me (Bearer token required)',
       },
     });
   },

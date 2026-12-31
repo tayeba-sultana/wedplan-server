@@ -15,7 +15,7 @@ if (missingKeys.length > 0) {
 const parsedPort = Number(process.env.PORT);
 const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 3000;
 
-const clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').trim();
+const clientUrl = (process.env.CLIENT_URL || 'http://localhost:3000').trim();
 const environment = process.env.NODE_ENV || 'development';
 
 const GOOGLE_DNS = Object.freeze(['8.8.8.8', '8.8.4.4']);
@@ -37,6 +37,11 @@ const dnsServers =
         ? []
         : GOOGLE_DNS;
 
+const betterAuthUrl = (process.env.BETTER_AUTH_URL || 'http://localhost:3000').trim().replace(/\/$/, '');
+const jwtIssuer = (process.env.JWT_ISSUER || betterAuthUrl).trim();
+const jwtAudience = (process.env.JWT_AUDIENCE || 'wedplan-api').trim();
+const authJwksUrl = (process.env.AUTH_JWKS_URL || `${betterAuthUrl}/api/auth/jwks`).trim();
+
 module.exports = Object.freeze({
   env: environment,
   port,
@@ -45,4 +50,8 @@ module.exports = Object.freeze({
   clientUrl,
   allowedOrigins: clientUrl.split(',').map((origin) => origin.trim()).filter(Boolean),
   dnsServers,
+  betterAuthUrl,
+  jwtIssuer,
+  jwtAudience,
+  authJwksUrl,
 });
