@@ -317,8 +317,28 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
     assert.equal((await call('vendor/subscription', 'vendor')).available, true);
   }
   let metadata;
+  const logs = t.mock.method(console, 'error', () => {});
+  const denied = t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async () => {
+    throw Object.assign(new Error('Denied ' + key), {
+      type: 'StripePermissionError', statusCode: 403, requestId: 'req_123',
+      code: 'permission_denied', param: secret, raw: { message: secret },
+    });
+  });
+  await call(path, 'vendor', 'POST', {}, 502);
+  const diagnostic = logs.mock.calls[0].arguments[1];
+  assert.equal(diagnostic.requestId, 'req_123');
+  assert.equal(diagnostic.status, 403);
+  assert.equal(diagnostic.code, 'permission_denied');
+  assert.equal(diagnostic.param, undefined);
+  assert.doesNotMatch(JSON.stringify(logs.mock.calls.map(c => c.arguments)), /sk_test_|whsec_/);
+  denied.mock.restore();
+  logs.mock.restore();
   t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async (input, options) => {
     assert.equal(input.mode, 'subscription');
+    assert.deepEqual(input.payment_method_types, ['card']);
+    const origin = new URL(require('./src/config/env').allowedOrigins[0]).origin;
+    assert.equal(input.success_url, origin + '/payment/success?attempt=' + input.metadata.attempt);
+    assert.equal(input.cancel_url, origin + '/payment/cancel');
     const price = input.line_items[0].price_data;
     assert.deepEqual([price.unit_amount, price.currency, price.recurring.interval], [50000, 'bdt', 'month']);
     assert.equal(input.client_reference_id, vendorId);

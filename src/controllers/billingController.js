@@ -35,6 +35,11 @@ async function atomic(work) {
   }
 }
 
+function stripeErrorField(value) {
+  if (typeof value !== 'string' || /_test_|_live_|whsec_/i.test(value)) return undefined;
+  return /^[a-z][a-z0-9_\[\].]{0,99}$/.test(value) ? value : undefined;
+}
+
 async function checkout(req, res) {
   const client = stripe();
   const vendorId = req.auth.user.id;
@@ -62,8 +67,16 @@ async function checkout(req, res) {
     } }],
     success_url: origin + '/payment/success?attempt=' + attempt,
     cancel_url: origin + '/payment/cancel',
-  }, { idempotencyKey: 'wedplan-' + attempt }).catch(() => {
-    // Stripe errors can include key fragments. Keep provider details out of logs and responses.
+  }, { idempotencyKey: 'wedplan-' + attempt }).catch(error => {
+    // Authentication messages can echo credentials. Log only structured identifiers.
+    console.error('Stripe test Checkout Session creation failed', {
+      type: /^Stripe[A-Za-z]+Error$/.test(error.type) ? error.type : 'UnknownError',
+      status: Number.isInteger(error.statusCode) ? error.statusCode : undefined,
+      code: stripeErrorField(error.code),
+      network: /^E[A-Z]{2,24}$/.test(error.detail?.code || '') ? error.detail.code : undefined,
+      param: stripeErrorField(error.param),
+      requestId: /^req_[a-zA-Z0-9]+$/.test(error.requestId || '') ? error.requestId : undefined,
+    });
     throw new AppError(502, 'Could not open Stripe test checkout. Please retry.', 'CHECKOUT_FAILED');
   });
   if (result.livemode !== false || !result.url || new URL(result.url).origin !== 'https://checkout.stripe.com') {
