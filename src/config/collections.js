@@ -5,16 +5,35 @@ const COLLECTIONS = Object.freeze({
   TRANSACTIONS: 'transactions',
 });
 
-// Indexes are kept intentionally non-unique until schemas are defined.
+// Indexes are intentionally idempotent. createIndexes is safe to call repeatedly.
 const INDEXES = Object.freeze({
-  [COLLECTIONS.SERVICES]: [{ key: { category: 1, isActive: 1 } }],
+  [COLLECTIONS.SERVICES]: [
+    { key: { category: 1, status: 1, isActive: 1 } },
+    { key: { vendorId: 1, createdAt: -1 } },
+    { key: { vendorId: 1, isActive: 1 } },
+    { key: { status: 1, isActive: 1, createdAt: -1 } },
+    { key: { price: 1 } },
+    { key: { location: 1 } },
+  ],
   [COLLECTIONS.BOOKINGS]: [
     { key: { serviceId: 1 } },
+    { key: { customerId: 1, createdAt: -1 } },
+    { key: { vendorId: 1, createdAt: -1 } },
     { key: { status: 1, eventDate: 1 } },
+    // Prevent duplicate active booking requests (pending/accepted) for same customer+service.
+    // Partial unique index: only applies when status is pending or accepted.
+    {
+      key: { customerId: 1, serviceId: 1 },
+      unique: true,
+      partialFilterExpression: { status: { $in: ['pending', 'accepted'] } },
+      name: 'uniq_active_booking_per_customer_service',
+    },
   ],
   [COLLECTIONS.TRANSACTIONS]: [
     { key: { bookingId: 1 } },
     { key: { status: 1, createdAt: -1 } },
+    { key: { vendorId: 1, createdAt: -1 } },
+    { key: { customerId: 1, createdAt: -1 } },
   ],
 });
 
