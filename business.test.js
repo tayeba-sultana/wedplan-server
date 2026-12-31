@@ -5,9 +5,11 @@ const { Socket } = require('node:net');
 const { generateKeyPair, exportJWK, SignJWT } = require('jose');
 const { ObjectId } = require('mongodb');
 
-const rows = { user: [], services: [], bookings: [] };
+const rows = { user: [], services: [], bookings: [], transactions: [] };
 function matches(row, filter) {
   return Object.entries(filter).every(([key, value]) => {
+    if (key === '$or') return value.some(part => matches(row, part));
+    if (value?.$lte) return row[key] <= value.$lte;
     if (value?.$in) return value.$in.map(String).includes(String(row[key]));
     if (value?.$ne) return row[key] !== value.$ne;
     return String(row[key]) === String(value);
@@ -38,6 +40,7 @@ const db = {
         rows[name].push(doc);
         return { insertedId: doc._id };
       },
+      updateMany(filter, update) { all(filter).forEach(row => Object.assign(row, update.$set)); },
       updateOne(filter, update) {
         return { matchedCount: Number(Boolean(this.findOneAndUpdate(filter, update))) };
       },
@@ -157,7 +160,10 @@ test('plan limit includes the third slot and permits premium', async () => {
   const { withActiveServiceLimit } = require('./src/utils/serviceLimit');
   const user = { id: rows.services[0].vendorId };
   await assert.rejects(withActiveServiceLimit(user, () => true), { code: 'ACTIVE_SERVICE_LIMIT' });
-  assert.equal(await withActiveServiceLimit({ ...user, subscriptionPlan: 'premium' }, () => true), true);
+  const owner = rows.user.find(u => String(u._id) === user.id);
+  Object.assign(owner, { subscriptionPlan: 'premium', subscriptionExpiresAt: new Date(Date.now() + 60000) });
+  assert.equal(await withActiveServiceLimit(user, () => true), true);
+  Object.assign(owner, { subscriptionPlan: 'free', subscriptionExpiresAt: null });
 });
 test('pending service, ownership, approval, duplicate booking and terminal states', async () => {
   const fields = { name: 'Tailoring', category: 'wedding-fashion', location: 'Dhaka', price: 10,
@@ -277,4 +283,115 @@ test('catalog scopes search, literal filters, price order and pagination', async
   const data = await call('services?' + query);
   assert.equal(data.pagination.total, 4);
   await call('services?minPrice=10&maxPrice=2', null, 'GET', null, 400);
+});
+
+test('Stripe test checkout, signed payments, renewal, expiry and cancellation', async t => {
+  const Stripe = require('stripe');
+  const key = 'sk_test_' + 'a'.repeat(24);
+  const secret = 'whsec_' + 'b'.repeat(24);
+  const client = new Stripe(key);
+  const vendor = rows.user.find(u => u.role === 'vendor' && !u.seedKey);
+  const vendorId = String(vendor._id);
+  const path = 'vendor/checkout';
+  await call(path, null, 'POST', {}, 401);
+  for (const role of ['admin', 'customer']) await call(path, role, 'POST', {}, 403);
+  const env = { STRIPE_SECRET_KEY: key, STRIPE_WEBHOOK_SECRET: secret,
+    STRIPE_PREMIUM_AMOUNT: '50000', STRIPE_PREMIUM_CURRENCY: 'bdt' };
+  const previous = { ...process.env };
+  t.after(() => {
+    for (const name of Object.keys(env)) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+  });
+  delete process.env.STRIPE_SECRET_KEY;
+  await call(path, 'vendor', 'POST', {}, 503);
+  Object.assign(process.env, env, { STRIPE_SECRET_KEY: 'sk_live_disabled' });
+  await call(path, 'vendor', 'POST', {}, 503);
+  assert.equal((await call('vendor/subscription', 'vendor')).available, false);
+  Object.assign(process.env, env);
+  let metadata;
+  t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async (input, options) => {
+    assert.equal(input.mode, 'subscription');
+    const price = input.line_items[0].price_data;
+    assert.deepEqual([price.unit_amount, price.currency, price.recurring.interval], [50000, 'bdt', 'month']);
+    assert.equal(input.client_reference_id, vendorId);
+    assert.equal(input.subscription_data.metadata.vendorId, vendorId);
+    if (metadata) assert.equal(input.metadata.attempt, metadata.attempt);
+    metadata = input.subscription_data.metadata;
+    assert.equal(options.idempotencyKey, 'wedplan-' + metadata.attempt);
+    return { livemode: false, url: 'https://checkout.stripe.com/c/pay/cs_test_example' };
+  });
+  await call(path, 'vendor', 'POST', { amount: 1, vendorId: 'other' });
+  await call(path, 'vendor', 'POST', {});
+  const status = () => call('vendor/subscription?attempt=' + metadata.attempt, 'vendor');
+  assert.equal((await status()).confirmed, false);
+
+  const now = Math.floor(Date.now()/1000);
+  const invoice = {
+    id: 'in_first', livemode: false, status: 'paid', amount_paid: 50000, currency: 'bdt',
+    billing_reason: 'subscription_create', parent: { subscription_details: { metadata, subscription: 'sub_test' } },
+    lines: { data: [{ amount: 50000, period: { end: now + 2592000 } }] },
+  };
+  async function send(type, object, expected = 200, valid = true) {
+    const body = JSON.stringify({ id: 'evt_' + object.id, type, created: now,
+      livemode: object.livemode, data: { object } });
+    const signature = client.webhooks.generateTestHeaderString({ payload: body, secret });
+    const result = await request('/api/stripe/webhook', { method: 'POST', body: valid ? body : body + ' ',
+      headers: { 'content-type': 'application/json', 'stripe-signature': signature } });
+    assert.equal(result.status, expected, JSON.stringify(result.json()));
+  }
+  const paid = 'invoice.payment_succeeded';
+  await send(paid, { ...invoice, parent: { subscription_details: {
+    metadata: { ...metadata, attempt: 'unrelated' }, subscription: 'sub_test',
+  } } });
+  assert.equal((await status()).premium, false);
+  await send(paid, invoice, 400, false);
+  await send(paid, { ...invoice, livemode: true }, 400);
+  await send(paid, { ...invoice, amount_paid: 1 });
+  await send('checkout.session.completed', { metadata, livemode: false });
+  assert.equal((await status()).premium, false);
+  await send(paid, invoice);
+  await send(paid, invoice);
+  assert.equal(rows.transactions.length, 1);
+  assert.equal(rows.transactions[0].amount, 500);
+  assert.equal((await status()).confirmed, true);
+  assert.equal((await call('vendor/subscription?attempt=other', 'vendor')).confirmed, false);
+  await call(path, 'vendor', 'POST', {}, 409);
+
+  const renewal = { ...invoice, id: 'in_cycle', billing_reason: 'subscription_cycle',
+    lines: { data: [{ amount: 50000, period: { end: now + 5184000 } }] } };
+  await send(paid, renewal);
+  await send(paid, invoice);
+  assert.equal(rows.transactions.length, 2);
+  assert.equal(vendor.subscriptionExpiresAt.getTime(), (now + 5184000) * 1000);
+  const active = () => rows.services.filter(s => s.vendorId === vendorId && s.isActive);
+  while (active().length < 5) rows.services.push({ _id: new ObjectId(), vendorId, isActive: true });
+  const { withActiveServiceLimit } = require('./src/utils/serviceLimit');
+  const stale = { ...vendor, id: vendorId };
+  assert.equal(await withActiveServiceLimit(stale, () => true), true);
+  vendor.subscriptionExpiresAt = new Date(0);
+  assert.equal((await status()).premium, false);
+  await assert.rejects(withActiveServiceLimit(stale, () => true), { code: 'ACTIVE_SERVICE_LIMIT' });
+  await require('./src/controllers/billingController').expireSubscriptions();
+  assert.equal(active().length, 3);
+  assert.equal(vendor.subscriptionPlan, 'free');
+  await send(paid, { ...renewal, id: 'in_recovered' });
+  assert.equal((await status()).premium, true);
+  const subscription = { id: 'sub_test', metadata, livemode: false };
+  await send('customer.subscription.updated', { ...subscription, status: 'active', cancel_at_period_end: true });
+  assert.equal((await status()).premium, true);
+  await send('customer.subscription.deleted', subscription);
+  await send('customer.subscription.deleted', subscription);
+  await send(paid, { ...renewal, id: 'in_delayed' });
+  assert.equal((await status()).premium, false);
+  assert.equal(rows.transactions.length, 3);
+  assert.equal((await call('admin/transactions', 'admin')).transactions.length, 3);
+  await call('admin/transactions', 'vendor', 'GET', null, 403);
+  const oldAttempt = metadata.attempt;
+  metadata = undefined;
+  await call(path, 'vendor', 'POST', {});
+  assert.notEqual(metadata.attempt, oldAttempt);
+  await send('checkout.session.expired', { id: 'cs_test_expired', metadata, livemode: false });
+  assert.equal(vendor.stripeAttempt, null);
 });

@@ -1,0 +1,180 @@
+const Stripe = require('stripe');
+const { randomUUID } = require('node:crypto');
+const { ObjectId } = require('mongodb');
+const { allowedOrigins } = require('../config/env');
+const { getDb, COLLECTIONS } = require('../config/db');
+const { isPremiumVendor, MAX_FREE_ACTIVE_SERVICES } = require('../utils/domain');
+const { ok } = require('../utils/http');
+const AppError = require('../utils/AppError');
+
+const amount = 50000;
+const currency = 'bdt';
+const plan = 'wedplan-premium-monthly';
+
+function configured() {
+  const { STRIPE_SECRET_KEY: key, STRIPE_WEBHOOK_SECRET: secret,
+    STRIPE_PREMIUM_CURRENCY, STRIPE_PREMIUM_AMOUNT } = process.env;
+  return /^sk_test_[a-zA-Z0-9]{16,}$/.test(key || '') &&
+    /^whsec_[a-zA-Z0-9]{16,}$/.test(secret || '') &&
+    (STRIPE_PREMIUM_CURRENCY ?? currency) === currency &&
+    Number(STRIPE_PREMIUM_AMOUNT ?? amount) === amount;
+}
+
+function stripe() {
+  if (!configured()) throw new AppError(503, 'Stripe test checkout is unavailable.', 'TEST_CHECKOUT_DISABLED');
+  return new Stripe(process.env.STRIPE_SECRET_KEY);
+}
+
+async function atomic(work) {
+  const db = getDb();
+  const session = db.client.startSession();
+  try {
+    return await session.withTransaction(() => work(db, session));
+  } finally {
+    await session.endSession();
+  }
+}
+
+async function checkout(req, res) {
+  const client = stripe();
+  const vendorId = req.auth.user.id;
+  const filter = { _id: new ObjectId(vendorId), role: 'vendor', isBlocked: { $ne: true } };
+  // Reuse the same Stripe request when a vendor double-clicks or returns from cancel.
+  const attempt = await atomic(async (db, session) => {
+    const users = db.collection('user');
+    const user = await users.findOne(filter, { session });
+    if (!user || isPremiumVendor(user) || user.stripeSubscriptionId) {
+      throw new AppError(409, 'An existing subscription must end before another checkout.', 'SUBSCRIPTION_EXISTS');
+    }
+    if (user.stripeAttempt) return user.stripeAttempt;
+    const id = randomUUID();
+    await users.updateOne(filter, { $set: { stripeAttempt: id } }, { session });
+    return id;
+  });
+  const origin = new URL(allowedOrigins[0]).origin;
+  const metadata = { vendorId, plan, attempt };
+  const result = await client.checkout.sessions.create({
+    mode: 'subscription', payment_method_types: ['card'], client_reference_id: vendorId,
+    metadata, subscription_data: { metadata },
+    line_items: [{ quantity: 1, price_data: {
+      currency, unit_amount: amount, recurring: { interval: 'month' },
+      product_data: { name: 'WedPlan Premium (test)' },
+    } }],
+    success_url: origin + '/payment/success?attempt=' + attempt,
+    cancel_url: origin + '/payment/cancel',
+  }, { idempotencyKey: 'wedplan-' + attempt }).catch(() => {
+    // Stripe errors can include key fragments. Keep provider details out of logs and responses.
+    throw new AppError(502, 'Could not open Stripe test checkout. Please retry.', 'CHECKOUT_FAILED');
+  });
+  if (result.livemode !== false || !result.url || new URL(result.url).origin !== 'https://checkout.stripe.com') {
+    throw new AppError(502, 'Invalid test checkout response.', 'CHECKOUT_FAILED');
+  }
+  return ok(res, { url: result.url });
+}
+
+async function status(req, res) {
+  const vendorId = req.auth.user.id;
+  const db = getDb();
+  const user = await db.collection('user').findOne({ _id: new ObjectId(vendorId) });
+  const premium = isPremiumVendor(user);
+  return ok(res, {
+    premium, expiresAt: premium ? user.subscriptionExpiresAt : null,
+    confirmed: premium && !!user.stripeAttempt && user.stripeAttempt === req.query.attempt,
+    available: configured(), subscriptionOpen: !!user.stripeSubscriptionId,
+    active: await db.collection(COLLECTIONS.SERVICES).countDocuments({ vendorId, isActive: true }),
+  });
+}
+
+// Keep the oldest three active listings. Never delete listings or change booking references.
+async function downgrade(db, session, user, ended) {
+  const changes = { subscriptionPlan: 'free' };
+  if (ended) Object.assign(changes, { stripeAttempt: null, stripeSubscriptionId: null, subscriptionExpiresAt: null });
+  await db.collection('user').updateOne({ _id: user._id }, { $set: changes }, { session });
+  const services = db.collection(COLLECTIONS.SERVICES);
+  const active = await services.find({ vendorId: String(user._id), isActive: true },
+    { session, projection: { _id: 1 } }).sort({ createdAt: 1, _id: 1 }).skip(MAX_FREE_ACTIVE_SERVICES).toArray();
+  if (active.length) await services.updateMany({ _id: { $in: active.map(s => s._id) } },
+    { $set: { isActive: false, updatedAt: new Date() } }, { session });
+}
+
+async function expireSubscriptions() {
+  const users = getDb().collection('user');
+  const due = await users.find({ role: 'vendor', subscriptionPlan: 'premium',
+    $or: [{ subscriptionExpiresAt: { $lte: new Date() } }, { subscriptionExpiresAt: null }] },
+    { projection: { _id: 1 } }).toArray();
+  for (const { _id } of due) {
+    await atomic(async (db, session) => {
+      const user = await users.findOne({ _id, role: 'vendor', subscriptionPlan: 'premium' }, { session });
+      if (user && !isPremiumVendor(user)) await downgrade(db, session, user, false);
+    });
+  }
+}
+
+async function applyEvent(event) {
+  const obj = event.data.object;
+  const paid = event.type === 'invoice.payment_succeeded';
+  const expired = event.type === 'checkout.session.expired';
+  const ended = event.type === 'customer.subscription.deleted' ||
+    (event.type === 'customer.subscription.updated' && ['canceled', 'incomplete_expired'].includes(obj.status));
+  if (!paid && !expired && !ended) return;
+  const details = obj.parent?.subscription_details;
+  const metadata = paid ? details?.metadata : obj.metadata;
+  if (metadata?.plan !== plan || typeof metadata.attempt !== 'string' || !metadata.attempt ||
+      typeof metadata.vendorId !== 'string' || !ObjectId.isValid(metadata.vendorId)) return;
+  const { vendorId, attempt } = metadata;
+  const sub = paid ? details.subscription : obj.id;
+  if (!expired && (typeof sub !== 'string' || !sub.startsWith('sub_'))) return;
+  const line = obj.lines?.data?.[0];
+  if (paid && (obj.status !== 'paid' || obj.amount_paid !== amount || obj.currency !== currency ||
+      !['subscription_create', 'subscription_cycle'].includes(obj.billing_reason) ||
+      obj.lines?.data?.length !== 1 || line.amount !== amount ||
+      !Number.isSafeInteger(line.period?.end) || !Number.isFinite(new Date(line.period.end * 1000).getTime()) ||
+      !obj.id?.startsWith('in_'))) return;
+
+  await atomic(async (db, session) => {
+    const users = db.collection('user');
+    const filter = { _id: new ObjectId(vendorId), role: 'vendor', stripeAttempt: attempt };
+    // Serialize competing invoices, expiry and publication against the same vendor.
+    const user = await users.findOneAndUpdate(filter, { $inc: { serviceRevision: 1 } },
+      { session, returnDocument: 'after' });
+    if (!user) return;
+    if (expired) {
+      if (!user.stripeSubscriptionId) await users.updateOne(filter, { $set: { stripeAttempt: null } }, { session });
+      return;
+    }
+    if (user.stripeSubscriptionId && user.stripeSubscriptionId !== sub) return;
+    if (ended) return downgrade(db, session, user, true);
+
+    // One immutable receipt per invoice, even if Stripe delivers multiple event IDs.
+    const transactions = db.collection(COLLECTIONS.TRANSACTIONS);
+    const _id = 'stripe-test:' + obj.id;
+    if (await transactions.findOne({ _id }, { session })) return;
+    const expiresAt = new Date(line.period.end * 1000);
+    await transactions.insertOne({
+      _id, transactionId: obj.id, eventId: event.id, subscriptionId: sub, vendorId,
+      provider: 'Stripe test', amount: amount / 100, currency: 'BDT', status: 'paid',
+      createdAt: new Date(event.created * 1000), updatedAt: new Date(),
+    }, { session });
+    if (expiresAt <= new Date() || expiresAt <= user.subscriptionExpiresAt) return;
+    await users.updateOne(filter, { $set: {
+      stripeSubscriptionId: sub, subscriptionPlan: 'premium', subscriptionExpiresAt: expiresAt,
+    } }, { session });
+  });
+}
+
+async function webhook(req, res) {
+  const client = stripe();
+  let event;
+  try {
+    event = client.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET);
+  } catch {
+    throw new AppError(400, 'Invalid Stripe signature.', 'INVALID_SIGNATURE');
+  }
+  if (event.livemode !== false || event.data?.object?.livemode !== false) {
+    throw new AppError(400, 'Only test events are accepted.', 'TEST_ONLY');
+  }
+  await applyEvent(event);
+  return ok(res, { received: true });
+}
+
+module.exports = { checkout, status, webhook, expireSubscriptions };

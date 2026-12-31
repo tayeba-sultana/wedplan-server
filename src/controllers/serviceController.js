@@ -54,7 +54,7 @@ async function attachVendor(services) {
   const vendors = await users
     .find(
       { _id: { $in: objectIds } },
-      { projection: { name: 1, email: 1, businessName: 1, subscriptionPlan: 1 } }
+      { projection: { name: 1, email: 1, businessName: 1, subscriptionPlan: 1, subscriptionExpiresAt: 1 } }
     )
     .toArray();
   const byId = new Map(vendors.map((v) => [String(v._id), v]));
@@ -67,7 +67,7 @@ async function attachVendor(services) {
             id: String(v._id),
             name: v.name || '',
             businessName: v.businessName || '',
-            subscriptionPlan: v.subscriptionPlan || 'free',
+            subscriptionPlan: isPremiumVendor(v) ? 'premium' : 'free',
           }
         : null,
     };
@@ -242,7 +242,7 @@ async function getVendorOverview(req, res) {
       approved: s.approved || 0,
       rejected: s.rejected || 0,
       activeLimit: isPremiumVendor(req.auth.user) ? null : 3,
-      plan: req.auth.user.subscriptionPlan || 'free',
+      plan: isPremiumVendor(req.auth.user) ? 'premium' : 'free',
     },
     bookings: bookingCounts,
     recentBookings: recentBookings.map(shapeBooking),

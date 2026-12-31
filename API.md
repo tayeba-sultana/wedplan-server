@@ -80,3 +80,24 @@ POST /api/uploads/image takes FormData with image or file, or JSON {image,mimeTy
 ## Server checks
 
 Run npm test for isolated route checks. Run npm run seed with a reachable development MongoDB to populate two demo vendor records and six approved active services. Re-running refreshes the demo listings. No login credentials or payment flows are created.
+
+## Vendor subscriptions in Stripe test mode
+
+- POST /api/vendor/checkout requires an authenticated vendor. Send an empty JSON object. The server sets the vendor, monthly interval and BDT 500 price and returns data.url. A missing test configuration returns 503.
+- GET /api/vendor/subscription returns premium, expiresAt, available, active, subscriptionOpen and confirmed. The optional attempt query must match the paid attempt for confirmed to be true. This endpoint never grants access.
+- POST /api/stripe/webhook requires the original JSON bytes and Stripe-Signature. Only signed test events are processed. Admin transactions remain read-only. Receipts store BDT in major units with a unique document ID per invoice.
+
+### Setup
+
+1. Use a Stripe sandbox with BDT card payments supported, and MongoDB Atlas or a replica set for atomic billing writes. Set the first CLIENT_URL origin to the client, such as http://localhost:3000.
+2. In the server .env set STRIPE_SECRET_KEY to the sandbox sk_test_ key, STRIPE_PREMIUM_CURRENCY=bdt and STRIPE_PREMIUM_AMOUNT=50000. Keep secrets out of client variables.
+3. Forward test events to the Express server. For local development use the Stripe CLI with the sandbox account.
+
+```sh
+stripe listen --events invoice.payment_succeeded,customer.subscription.updated,customer.subscription.deleted,checkout.session.expired --forward-to http://localhost:5000/api/stripe/webhook
+```
+
+4. Set STRIPE_WEBHOOK_SECRET to the signing secret from this listener or the matching sandbox endpoint. Use snapshot events with the invoice parent.subscription_details schema (SDK API version 2026-12-16.endive). Restart the backend.
+5. Open /dashboard/vendor?tab=plans as a vendor and use Stripe test details only. A completed redirect alone grants nothing. Verify a single receipt in the admin dashboard and Premium on the vendor's listings.
+
+Only invoice.payment_succeeded extends access through the paid subscription line's period end. Failed renewals grant no additional time. Cancel subscriptions in the Stripe sandbox. Scheduled cancellations keep the paid period, while subscription deletion or terminal cancellation revokes access. Expiration checks run at startup and every minute. Publication always checks the current vendor record. The three oldest active listings stay published after downgrade and additional services are paused without deleting bookings. A pending Stripe subscription can recover on a later paid renewal. An expired Checkout Session releases the pending attempt.

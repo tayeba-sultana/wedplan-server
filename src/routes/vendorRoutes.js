@@ -14,6 +14,10 @@ const router = express.Router();
 
 router.use(requireAuth, requireRole('vendor'));
 
+const billing = require('../controllers/billingController');
+router.get('/subscription', asyncHandler(billing.status));
+router.post('/checkout', asyncHandler(billing.checkout));
+
 router.get('/overview', asyncHandler(getVendorOverview));
 
 router.get('/services', asyncHandler(listVendorServices));

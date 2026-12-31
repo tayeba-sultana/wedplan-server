@@ -2,6 +2,7 @@ const { createRemoteJWKSet, jwtVerify } = require('jose');
 const { ObjectId } = require('mongodb');
 const { jwtIssuer, jwtAudience, authJwksUrl } = require('../config/env');
 const { getDb } = require('../config/db');
+const { isPremiumVendor } = require('../utils/domain');
 const AppError = require('../utils/AppError');
 
 let jwks = null;
@@ -82,7 +83,7 @@ async function requireAuth(req, res, next) {
         location: user.location || '',
         avatarUrl: user.avatarUrl || user.image || '',
         businessName: user.businessName || '',
-        subscriptionPlan: user.subscriptionPlan || 'free',
+        subscriptionPlan: isPremiumVendor(user) ? 'premium' : 'free',
         subscriptionExpiresAt: user.subscriptionExpiresAt || null,
       },
     };

@@ -10,6 +10,19 @@ async function startServer() {
     configureDns();
     await connectDatabase();
 
+    const { expireSubscriptions } = require('./src/controllers/billingController');
+    let sweeping = false;
+    async function reconcile() {
+      if (sweeping) return;
+      sweeping = true;
+      try { await expireSubscriptions(); }
+      catch { console.error('[wedplan-server] Subscription reconciliation failed. Retrying in one minute.'); }
+      finally { sweeping = false; }
+    }
+    await reconcile();
+    const timer = setInterval(reconcile, 60000);
+    timer.unref();
+
     const server = app.listen(port, () => {
       console.log(`[wedplan-server] Running in ${env} mode on http://localhost:${port}`);
       console.log('[wedplan-server] Collections ready: services, bookings, transactions');
@@ -17,6 +30,7 @@ async function startServer() {
 
     const shutdown = (signal) => {
       console.log(`[wedplan-server] Received ${signal}; shutting down gracefully...`);
+      clearInterval(timer);
       server.close(async (error) => {
         if (error) console.error('[wedplan-server] HTTP shutdown error:', redact(error.message));
         await closeDatabase().catch((dbError) =>

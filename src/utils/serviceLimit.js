@@ -15,11 +15,6 @@ const { MAX_FREE_ACTIVE_SERVICES, activeServiceLimitError, isPremiumVendor } = r
  * write using that session.
  */
 async function withActiveServiceLimit(user, action) {
-  if (isPremiumVendor(user)) {
-    // No limit for premium vendors.
-    return action(undefined);
-  }
-
   const vendorId = user.id;
   const db = getDb();
 
@@ -55,6 +50,13 @@ async function withActiveServiceLimit(user, action) {
 }
 
 async function assertUnderLimit(db, vendorId, session) {
+  // Read entitlement under the same lock as publication, even for a previously Premium session.
+  const owner = await db.collection('user').findOne(
+    { _id: new ObjectId(vendorId), role: 'vendor', isBlocked: { $ne: true } },
+    { session, projection: { subscriptionPlan: 1, subscriptionExpiresAt: 1 } }
+  );
+  if (!owner) throw new AppError(409, 'Vendor unavailable.', 'INVALID_STATE');
+  if (isPremiumVendor(owner)) return;
   const services = db.collection(COLLECTIONS.SERVICES);
   const count = await services.countDocuments(
     { vendorId, isActive: true },
@@ -92,10 +94,13 @@ async function withAdvisoryLock(db, vendorId, fn) {
       $or: [{ locked: { $ne: true } }, { lockedAt: { $lt: staleBefore } }, { lockedAt: { $exists: false } }],
     },
     { $set: { vendorId, locked: true, owner, lockedAt: now } },
-    { upsert: false, returnDocument: 'after' }
-  );
+    { upsert: true, returnDocument: 'after' }
+  ).catch(error => {
+    if (error.code !== 11000) throw error;
+    return spinForLock(locks, vendorId, owner, staleBefore);
+  });
 
-  let lockDoc = acquired;
+  const lockDoc = acquired;
   if (lockDoc?.owner !== owner) throw new AppError(503, 'Please retry activation.', 'LOCK_BUSY');
 
   try {

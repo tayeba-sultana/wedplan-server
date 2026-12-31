@@ -128,7 +128,7 @@ const activeServiceLimitError = () =>
   );
 
 const isPremiumVendor = (user) => user?.subscriptionPlan === 'premium' &&
-  (!user.subscriptionExpiresAt || new Date(user.subscriptionExpiresAt) > new Date());
+  new Date(user.subscriptionExpiresAt) > new Date();
 
 const serializeId = (doc) => {
   if (!doc) return doc;

@@ -2,7 +2,7 @@ const { ObjectId } = require('mongodb');
 const { getCollection } = require('../config/db');
 const AppError = require('../utils/AppError');
 const { ok, assertObjectBody } = require('../utils/http');
-const { optionalString, requireString, parseImages } = require('../utils/domain');
+const { isPremiumVendor, optionalString, requireString, parseImages } = require('../utils/domain');
 
 const ALLOWED_PROFILE_FIELDS = new Set(['name', 'businessName', 'phone', 'location', 'bio', 'avatarUrl', 'image']);
 
@@ -57,7 +57,7 @@ async function updateProfile(req, res) {
       isBlocked: Boolean(result.isBlocked),
       roleSelected: Boolean(result.roleSelected),
       businessName: result.businessName || '',
-      subscriptionPlan: result.subscriptionPlan || 'free',
+      subscriptionPlan: isPremiumVendor(result) ? 'premium' : 'free',
       subscriptionExpiresAt: result.subscriptionExpiresAt || null,
       phone: result.phone || '',
       location: result.location || '',

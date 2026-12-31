@@ -5,7 +5,7 @@ const { ok, assertObjectBody, parsePositiveInt, escapeRegex } = require('../util
 const { toObjectId } = require('../utils/mongo');
 const { shapeService, shapeBooking } = require('./serviceController');
 const { withActiveServiceLimit } = require('../utils/serviceLimit');
-const { ensureCategory, parseBoolean, requireString } = require('../utils/domain');
+const { isPremiumVendor, ensureCategory, parseBoolean, requireString } = require('../utils/domain');
 
 async function getAdminOverview(req, res) {
   const usersCol = getCollection('user');
@@ -74,7 +74,7 @@ async function listUsers(req, res) {
       role: u.role || 'customer',
       isBlocked: Boolean(u.isBlocked),
       businessName: u.businessName || '',
-      subscriptionPlan: u.subscriptionPlan || 'free',
+      subscriptionPlan: isPremiumVendor(u) ? 'premium' : 'free',
       subscriptionExpiresAt: u.subscriptionExpiresAt || null,
       roleSelected: Boolean(u.roleSelected),
       createdAt: u.createdAt || null,
@@ -124,7 +124,7 @@ async function updateUserStatus(req, res) {
       role: result.role || 'customer',
       isBlocked: Boolean(result.isBlocked),
       businessName: result.businessName || '',
-      subscriptionPlan: result.subscriptionPlan || 'free',
+      subscriptionPlan: isPremiumVendor(result) ? 'premium' : 'free',
     },
   });
 }
@@ -158,7 +158,7 @@ async function listAdminServices(req, res) {
   const vendorIds = [...new Set(items.map((s) => String(s.vendorId)).filter((id) => ObjectId.isValid(id)))].map((id) => new ObjectId(id));
   let vendorMap = new Map();
   if (vendorIds.length) {
-    const vendors = await getCollection('user').find({ _id: { $in: vendorIds } }, { projection: { name: 1, email: 1, businessName: 1, subscriptionPlan: 1 } }).toArray();
+    const vendors = await getCollection('user').find({ _id: { $in: vendorIds } }, { projection: { name: 1, email: 1, businessName: 1, subscriptionPlan: 1, subscriptionExpiresAt: 1 } }).toArray();
     vendorMap = new Map(vendors.map((v) => [String(v._id), v]));
   }
 
@@ -168,7 +168,7 @@ async function listAdminServices(req, res) {
       const v = vendorMap.get(String(doc.vendorId));
       return {
         ...s,
-        vendor: v ? { id: String(v._id), name: v.name || '', email: v.email || '', businessName: v.businessName || '', subscriptionPlan: v.subscriptionPlan || 'free' } : null,
+        vendor: v ? { id: String(v._id), name: v.name || '', email: v.email || '', businessName: v.businessName || '', subscriptionPlan: isPremiumVendor(v) ? 'premium' : 'free' } : null,
       };
     }),
     pagination: { total, page: pageNum, limit: limitNum, totalPages: Math.max(1, Math.ceil(total / limitNum)) },
