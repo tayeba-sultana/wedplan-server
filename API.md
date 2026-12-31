@@ -73,7 +73,7 @@ User has id, name, email, role, isBlocked, businessName and subscriptionPlan. Th
 
 ## Account and images
 
-PATCH /api/profile accepts one or more of name, businessName, phone, location, bio, avatarUrl or image. The last two are aliases for an HTTP(S) URL or empty string. Identity, email, role, block and plan fields are protected. Returns {user:User} with roleSelected, subscriptionExpiresAt, phone, location, bio and avatarUrl.
+PATCH /api/profile accepts one or more of name, businessName, phone, location, bio, avatarUrl or image. The last two are aliases for a photo URL. Omit both to preserve the photo. Send null or an empty string to clear both fields. Identity, email, role, block and plan fields are protected. Returns {user:User} with roleSelected, subscriptionExpiresAt, phone, location, bio and avatarUrl.
 
 POST /api/uploads/image takes FormData with image or file, or JSON {image,mimeType?,name?} with base64 or a data URL. JPEG, PNG, WebP and GIF up to 5 MiB. Returns {url,displayUrl,deleteUrl,thumbUrl,mimeType,size,width,height}. Size is bytes. Delete and thumbnail URLs and dimensions may be null. Keep deleteUrl private. Configure IMGBB_API_KEY only on the server.
 

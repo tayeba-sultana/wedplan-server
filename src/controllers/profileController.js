@@ -24,11 +24,10 @@ async function updateProfile(req, res) {
   if (body.phone !== undefined) updates.phone = optionalString(body.phone, 'phone', { max: 40 }) || '';
   if (body.location !== undefined) updates.location = optionalString(body.location, 'location', { max: 200 }) || '';
   if (body.bio !== undefined) updates.bio = optionalString(body.bio, 'bio', { max: 1000 }) || '';
-  if (body.avatarUrl !== undefined) updates.avatarUrl = optionalString(body.avatarUrl, 'avatarUrl', { max: 1000 }) || '';
-  if (body.image !== undefined) updates.image = optionalString(body.image, 'image', { max: 1000 }) || '';
-
-  if (updates.avatarUrl !== undefined || updates.image !== undefined) {
-    const url = updates.avatarUrl ?? updates.image;
+  // Omission preserves the current photo. Both aliases accept null or blank to clear it.
+  if (body.avatarUrl !== undefined || body.image !== undefined) {
+    const field = body.avatarUrl !== undefined ? 'avatarUrl' : 'image';
+    const url = optionalString(body[field] ?? '', field, { max: 1000 }) || null;
     if (url) parseImages([url]);
     updates.avatarUrl = updates.image = url;
   }

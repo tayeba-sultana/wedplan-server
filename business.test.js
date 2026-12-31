@@ -193,6 +193,23 @@ test('profile allowlist and admin blocking guard', async () => {
   rows.user.push({ _id: other, role: 'admin' });
   await call('admin/users/' + other + '/status', 'admin', 'PATCH', { status: 'blocked' }, 409);
 });
+test('profile patches preserve omitted photos and clear both aliases on null or blank', async () => {
+  const photo = 'https://example.org/profile.jpg';
+  const patch = body => call('profile', 'customer', 'PATCH', body);
+  for (const clear of [{ image: null }, { image: '' }, { avatarUrl: null }, { avatarUrl: '  ' }]) {
+    const { user } = await patch({ image: photo });
+    const saved = rows.user.find(row => String(row._id) === user.id);
+    await patch({ bio: 'Updated' });
+    assert.equal(saved.image, photo);
+    assert.equal(saved.avatarUrl, photo);
+    assert.equal((await patch(clear)).user.avatarUrl, '');
+    assert.equal(saved.image, null);
+    assert.equal(saved.avatarUrl, null);
+    await patch({ location: 'Dhaka' });
+    assert.equal(saved.image, null);
+  }
+  await call('profile', 'customer', 'PATCH', { image: false }, 400);
+});
 test('multipart forwards the server key and rejects disguised text', async t => {
   t.mock.method(global, 'fetch', async (url, init) => {
     assert.equal(new URLSearchParams(init.body).get('key'), 'mock');
@@ -214,6 +231,13 @@ test('multipart forwards the server key and rejects disguised text', async t => 
     description: 'Studio photography', images: [uploaded.url],
   }, 201);
   assert.deepEqual(service.images, [uploaded.url]);
+  await call('vendor/services', 'vendor', 'POST', {
+    name: 'Studio', category: 'photography', location: 'Dhaka', price: 12000,
+    description: 'Studio photography', images: [],
+  }, 400);
+  await call('vendor/services/' + service.id, 'vendor', 'PATCH', { images: [] }, 400);
+  await call('vendor/services/' + service.id, 'vendor', 'PATCH', { location: 'Sylhet' });
+  assert.deepEqual(rows.services.find(row => String(row._id) === service.id).images, [uploaded.url]);
   const images = ['https://example.org/cover.jpg', uploaded.url];
   await call('vendor/services/' + service.id, 'vendor', 'PATCH', { images });
   assert.deepEqual(rows.services.find(row => String(row._id) === service.id).images, images);
