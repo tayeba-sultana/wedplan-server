@@ -228,7 +228,9 @@ async function main() {
   await closeDatabase();
 }
 
-main().catch(async (err) => {
+module.exports = { DEMO_SERVICES, DEMO_VENDORS, upsertVendor, upsertService };
+
+if (require.main === module) main().catch(async (err) => {
   console.error('[seed] Failed:', err.code || err.name);
   try { await closeDatabase(); } catch (_) {}
   process.exit(1);
