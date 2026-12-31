@@ -13,7 +13,7 @@ async function attachServiceAndParties(bookings) {
   const servicesCol = getCollection(COLLECTIONS.SERVICES);
   const usersCol = getCollection('user');
   const [services, users] = await Promise.all([
-    serviceIds.length ? servicesCol.find({ _id: { $in: serviceIds } }, { projection: { name: 1, category: 1, price: 1, images: 1, location: 1, vendorId: 1 } }).toArray() : [],
+    serviceIds.length ? servicesCol.find({ _id: { $in: serviceIds } }, { projection: { name: 1, category: 1, price: 1, currency: 1, images: 1, location: 1, vendorId: 1 } }).toArray() : [],
     userIds.length ? usersCol.find({ _id: { $in: userIds } }, { projection: { name: 1, email: 1, businessName: 1 } }).toArray() : [],
   ]);
   const serviceMap = new Map(services.map((s) => [String(s._id), s]));
@@ -24,7 +24,7 @@ async function attachServiceAndParties(bookings) {
     const v = userMap.get(String(b.vendorId));
     return {
       ...b,
-      service: s ? { id: String(s._id), name: s.name, category: s.category, price: s.price, location: s.location, image: Array.isArray(s.images) ? s.images[0] || null : null } : null,
+      service: s ? { id: String(s._id), name: s.name, category: s.category, price: s.price, currency: s.currency, location: s.location, image: Array.isArray(s.images) ? s.images[0] || null : null } : null,
       customer: c ? { id: String(c._id), name: c.name || '', email: c.email || '' } : null,
       vendor: v ? { id: String(v._id), name: v.name || '', businessName: v.businessName || '' } : null,
     };

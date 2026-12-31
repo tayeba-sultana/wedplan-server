@@ -20,6 +20,7 @@ const PUBLIC_SERVICE_PROJECTION = {
   name: 1,
   category: 1,
   price: 1,
+  currency: 1,
   location: 1,
   shortDescription: 1,
 
@@ -103,6 +104,8 @@ function buildServiceFilter(query) {
     filter.name = { $regex: escapeRegex(name), $options: 'i' };
   }
   if (and.length) filter.$and = and;
+  // Don't compare legacy amounts with taka quotes.
+  if (filter.price || buildSort(query).price) filter.currency = 'BDT';
   return filter;
 }
 
@@ -283,6 +286,7 @@ async function createVendorService(req, res) {
     name,
     category,
     price,
+    currency: 'BDT',
     location,
     description,
     shortDescription,
@@ -315,7 +319,10 @@ async function updateVendorService(req, res) {
   const updates = {};
   if (body.name !== undefined) updates.name = requireString(body.name, 'name', { min: 2, max: 120 });
   if (body.category !== undefined) updates.category = ensureCategory(body.category);
-  if (body.price !== undefined) updates.price = parsePrice(body.price);
+  if (body.price !== undefined) {
+    updates.price = parsePrice(body.price);
+    if (body.currency === 'BDT') updates.currency = 'BDT';
+  }
   if (body.location !== undefined) updates.location = requireString(body.location, 'location', { min: 2, max: 200 });
   if (body.description !== undefined) updates.description = requireString(body.description, 'description', { min: 10, max: 5000 });
   if (body.shortDescription !== undefined) updates.shortDescription = optionalString(body.shortDescription, 'shortDescription', { max: 300 }) || '';

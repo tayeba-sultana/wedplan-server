@@ -20,7 +20,9 @@ Search matches name, description, location or category as case-insensitive liter
 
 Categories are photography, makeup, venue, decor, catering and `wedding-fashion` (Wedding Fashion). Use these values in service forms and category filters.
 
-Service input requires name (2?120 characters), category, price (nonnegative number), location (2?200), description (10?5000) and images (1?10 HTTP or HTTPS URLs). shortDescription is optional (up to 300 characters).
+Service input requires name (2–120 characters), category, price (nonnegative number), location (2–200), description (10–5000) and images (1–10 HTTP or HTTPS URLs or bundled `/weddings/{category}.webp` paths). shortDescription is optional (up to 300 characters).
+
+New and demo listings use BDT (৳) in major units. Price filters and price ordering include only BDT listings. Legacy listings without a currency have no confirmed taka quote. Submit a new price with `currency: "BDT"` when repricing one. Service summaries and booking service references include currency when known.
 
 Service includes the input fields plus id, vendorId, status (pending, approved or rejected), isActive (boolean), createdAt and updatedAt. Catalog and admin reads add vendor (null or {id,name,businessName,subscriptionPlan}, plus email for admin). ServiceSummary omits description. Vendor lists and mutation responses omit vendor.
 

@@ -19,7 +19,19 @@ const db = {
     const all = filter => rows[name].filter(row => matches(row, filter));
     return {
       findOne: filter => all(filter)[0],
-      find: filter => ({ toArray: async () => all(filter) }),
+      find(filter, { projection } = {}) {
+        let items = all(filter);
+        return {
+          sort() { return this; },
+          skip(n) { items = items.slice(n); return this; },
+          limit(n) { items = items.slice(0, n); return this; },
+          async toArray() {
+            if (!projection) return items;
+            return items.map(row => Object.fromEntries(Object.entries(row)
+              .filter(([key]) => key === '_id' || projection[key])));
+          },
+        };
+      },
       countDocuments: filter => all(filter).length,
       insertOne(doc) {
         doc._id ??= new ObjectId();
@@ -122,6 +134,17 @@ test('Harmony migrates in place at the free limit and remains unique on rerun', 
     assert.equal(JSON.stringify(others), snapshot);
   }
 });
+test('GET /api/services returns six approved demo quotes and matching local assets', async () => {
+  const { services } = await call('services');
+  assert.equal(services.length, 6);
+  for (const demo of require('./scripts/seed').DEMO_SERVICES) {
+    const service = services.find(item => item.category === demo.category);
+    assert.equal(service.name, demo.name);
+    assert.equal(service.price, demo.price);
+    assert.equal(service.currency, 'BDT');
+    assert.deepEqual(service.images, ['/weddings/' + demo.category + '.webp']);
+  }
+});
 test('details require JWT, admin enforces role, blocked users lose access', async () => {
   const path = 'services/' + rows.services[0]._id;
   await call(path, null, 'GET', null, 401);
@@ -190,6 +213,7 @@ test('catalog scopes search, literal filters, price order and pagination', async
         assert.equal(filter.status, 'approved');
         assert.equal(filter.isActive, true);
         assert.equal(filter.category, 'venue');
+        assert.equal(filter.currency, 'BDT');
         assert.deepEqual(filter.price, { $gte: 5, $lte: 100 });
         assert.equal(filter.location.$regex, 'Dhaka');
         const rx = filter.$and[0].$or[0].name;

@@ -91,6 +91,7 @@ const parseImages = (value, { required = false } = {}) => {
   }
   // Basic URL sanity check
   for (const url of images) {
+    if (SERVICE_CATEGORIES.some(category => url === '/weddings/' + category + '.webp')) continue;
     if (url.length > 2048 || !URL.canParse(url) || !/^https?:\/\/.+/i.test(url)) {
       throw new AppError(400, 'Each image must be a valid http(s) URL.', 'VALIDATION_ERROR');
     }
