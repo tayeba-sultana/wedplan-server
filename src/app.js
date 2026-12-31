@@ -9,6 +9,7 @@ const app = express();
 app.disable('x-powered-by');
 
 app.use(corsMiddleware);
+app.use('/api/uploads', require('./routes/uploadRoutes'));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
