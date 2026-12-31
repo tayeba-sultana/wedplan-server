@@ -105,6 +105,23 @@ test('repeat seed links six public categories to free vendors', () => {
     assert.ok(rows.user.some(u => String(u._id) === s.vendorId && u.role === 'vendor'));
   }
 });
+test('Harmony migrates in place at the free limit and remains unique on rerun', async () => {
+  const { DEMO_SERVICES, upsertService } = require('./scripts/seed');
+  const fashion = DEMO_SERVICES.find(s => s.category === 'wedding-fashion');
+  const legacy = rows.services.find(s => s.seedKey === 'svc-music-luna');
+  const { _id, vendorId } = legacy;
+  const others = rows.services.filter(s => s !== legacy);
+  const snapshot = JSON.stringify(others);
+  Object.assign(legacy, { name: 'Harmony Wedding Band', category: 'music' });
+  assert.equal(db.collection('services').countDocuments({ vendorId, isActive: true }), 3);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await upsertService(db, fashion, vendorId), { action: 'updated', id: _id });
+    assert.equal(legacy.name, 'Modest Wedding Fashion');
+    assert.equal(legacy.category, 'wedding-fashion');
+    assert.equal(rows.services.length, 6);
+    assert.equal(JSON.stringify(others), snapshot);
+  }
+});
 test('details require JWT, admin enforces role, blocked users lose access', async () => {
   const path = 'services/' + rows.services[0]._id;
   await call(path, null, 'GET', null, 401);
@@ -120,8 +137,9 @@ test('plan limit includes the third slot and permits premium', async () => {
   assert.equal(await withActiveServiceLimit({ ...user, subscriptionPlan: 'premium' }, () => true), true);
 });
 test('pending service, ownership, approval, duplicate booking and terminal states', async () => {
-  const fields = { name: 'Party', category: 'music', location: 'Dhaka', price: 10,
-    description: 'Live performances', images: ['https://example.org/a.jpg'] };
+  const fields = { name: 'Tailoring', category: 'wedding-fashion', location: 'Dhaka', price: 10,
+    description: 'Bridal tailoring', images: ['https://example.org/a.jpg'] };
+  await call('vendor/services', 'vendor', 'POST', { ...fields, category: 'music' }, 400);
   const { service } = await call('vendor/services', 'vendor', 'POST', fields, 201);
   assert.equal(service.status, 'pending');
   assert.equal(service.isActive, false);

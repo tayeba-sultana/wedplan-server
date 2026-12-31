@@ -8,7 +8,7 @@ const SERVICE_CATEGORIES = Object.freeze([
   'venue',
   'decor',
   'catering',
-  'music',
+  'wedding-fashion',
 ]);
 
 const SERVICE_STATUSES = Object.freeze(['pending', 'approved', 'rejected']);

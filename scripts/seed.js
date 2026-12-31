@@ -16,6 +16,7 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.resolve(__dirname, '..', '.env'), quiet: true });
 
 const { ObjectId } = require('mongodb');
+const { MAX_FREE_ACTIVE_SERVICES } = require('../src/utils/domain');
 const { configureDns } = require('../src/config/dns');
 const { connectDatabase, closeDatabase, getDb, COLLECTIONS } = require('../src/config/db');
 
@@ -48,8 +49,8 @@ const DEMO_SERVICES = [
     shortDescription: 'Full-day wedding coverage with cinematic edits.',
     description: 'Capture every moment of your wedding day with our full-day photography package. Includes pre-wedding consultation, 8 hours of coverage, professionally edited photos, and a private online gallery.',
     images: [
-      'https://images.unsplash.com/photo-1519741497674-611481863552?w=1200&q=80&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1522673607200-164d1b6ce486?w=1200&q=80&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1628626664285-c4892adaacd6?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1624242527444-522b6acf6813?w=1200&q=82&auto=format&fit=crop',
     ],
   },
   {
@@ -62,8 +63,8 @@ const DEMO_SERVICES = [
     shortDescription: 'Elegant bridal makeup tailored to your style.',
     description: 'Professional bridal makeup service including skin prep, HD makeup, hairstyling, and a touch-up kit. We create timeless looks that photograph beautifully and last all day.',
     images: [
-      'https://images.unsplash.com/photo-1487412947147-5cebf100ffc2?w=1200&q=80&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?w=1200&q=80&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1512206375328-39c0d295e698?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1532948006887-4d8a57c24672?w=1200&q=82&auto=format&fit=crop',
     ],
   },
   {
@@ -76,8 +77,8 @@ const DEMO_SERVICES = [
     shortDescription: 'A serene lakeside venue for unforgettable ceremonies.',
     description: 'Host your dream wedding at our lakeside garden venue. Features include outdoor ceremony space, indoor reception hall, bridal suite, parking, and on-site coordination support for up to 300 guests.',
     images: [
-      'https://images.unsplash.com/photo-1464366400600-7168b8af9bc3?w=1200&q=80&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1519167758481-83f550bb49b3?w=1200&q=80&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1776267890135-e1488ad505f2?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1768851244529-39180171a168?w=1200&q=82&auto=format&fit=crop',
     ],
   },
   {
@@ -88,10 +89,10 @@ const DEMO_SERVICES = [
     price: 900,
     location: 'Dhaka',
     shortDescription: 'Bespoke floral arrangements and stage decor.',
-    description: 'Transform your wedding venue with our bespoke decor service. We design stage setups, floral arches, table centerpieces, and ambient lighting tailored to your theme and color palette.',
+    description: 'Transform your wedding venue with our bespoke decor service. We design minimalist Nikah stages, floral arches, table centerpieces, and ambient lighting tailored to your theme and color palette.',
     images: [
-      'https://images.unsplash.com/photo-1478146896981-b80fe463b330?w=1200&q=80&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1519225421980-715cb0215aed?w=1200&q=80&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1738025277440-5415dcfadd51?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1685613855257-338b499f2ae4?w=1200&q=82&auto=format&fit=crop',
     ],
   },
   {
@@ -104,22 +105,24 @@ const DEMO_SERVICES = [
     shortDescription: 'A rich multi-cuisine wedding menu for your guests.',
     description: 'Delight your guests with our premium wedding catering. Packages include welcome drinks, multi-course buffet, live stations, dessert table, and professional service staff for events of all sizes.',
     images: [
-      'https://images.unsplash.com/photo-1555244162-803834f70033?w=1200&q=80&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1467003909585-2f8a72700288?w=1200&q=80&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1768701544932-03984e192380?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1792488954372-f73e2e660964?w=1200&q=82&auto=format&fit=crop',
     ],
   },
   {
+    // Preserve the seed key so Harmony keeps its ID and booking references.
     key: 'svc-music-luna',
     vendorKey: 'vendor-luna',
-    name: 'Harmony Wedding Band',
-    category: 'music',
+    name: 'Modest Wedding Fashion',
+    category: 'wedding-fashion',
     price: 800,
     location: 'Khulna',
-    shortDescription: 'Live music that sets the perfect wedding mood.',
-    description: 'Set the perfect mood with our live wedding band. We perform ceremony music, cocktail hour sets, and reception entertainment across genres, with professional sound equipment included.',
+    shortDescription: 'Custom bridal tailoring, hijab styling and jewellery selection.',
+    description: 'Choose fabrics, lining and embroidery for a modest Nikah ensemble. Our package includes two fittings, a coordinated hijab and a jewellery styling consultation.',
     images: [
-      'https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?w=1200&q=80&auto=format&fit=crop',
-      'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=1200&q=80&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1767391255584-763f98ced9d0?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1764513168260-391d5a3ea21a?w=1200&q=82&auto=format&fit=crop',
+      'https://images.unsplash.com/photo-1706614452468-d9d7c5b967b6?w=1200&q=82&auto=format&fit=crop',
     ],
   },
 ];
@@ -162,7 +165,7 @@ async function upsertService(db, service, vendorId) {
   const services = db.collection(COLLECTIONS.SERVICES);
   const existing = await services.findOne({ seedKey: service.key });
   if (existing && String(existing.vendorId) !== vendorId) throw new Error('Seed ownership mismatch');
-  if (!existing?.isActive && await services.countDocuments({ vendorId, isActive: true }) >= 3) {
+  if (!existing?.isActive && await services.countDocuments({ vendorId, isActive: true }) >= MAX_FREE_ACTIVE_SERVICES) {
     throw new Error('Demo vendor has no free service slots');
   }
   const base = {
@@ -219,7 +222,7 @@ async function main() {
     const vendorId = vendorIdByKey.get(vendor.key);
     const activeCount = await db.collection(COLLECTIONS.SERVICES).countDocuments({ vendorId, isActive: true });
     console.log(`[seed] ${vendor.email} active services: ${activeCount}`);
-    if (vendor.subscriptionPlan !== 'premium' && activeCount > 3) {
+    if (vendor.subscriptionPlan !== 'premium' && activeCount > MAX_FREE_ACTIVE_SERVICES) {
       throw new Error(`Seed violated free plan limit for ${vendor.email}`);
     }
   }

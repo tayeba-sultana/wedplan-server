@@ -18,7 +18,7 @@ IDs are strings and dates are ISO strings. A question mark indicates an optional
 
 Search matches name, description, location or category as case-insensitive literal text. Use sort=price_asc or price_desc. Default order is newest first. Only approved active listings count. Owners and admins can also open hidden services by ID.
 
-Categories are photography, makeup, venue, decor, catering and music.
+Categories are photography, makeup, venue, decor, catering and `wedding-fashion` (Wedding Fashion). Use these values in service forms and category filters.
 
 Service input requires name (2?120 characters), category, price (nonnegative number), location (2?200), description (10?5000) and images (1?10 HTTP or HTTPS URLs). shortDescription is optional (up to 300 characters).
 
