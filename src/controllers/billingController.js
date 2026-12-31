@@ -40,25 +40,10 @@ function stripeErrorField(value) {
   return /^[a-z][a-z0-9_\[\].]{0,99}$/.test(value) ? value : undefined;
 }
 
-async function checkout(req, res) {
-  const client = stripe();
-  const vendorId = req.auth.user.id;
-  const filter = { _id: new ObjectId(vendorId), role: 'vendor', isBlocked: { $ne: true } };
-  // Reuse the same Stripe request when a vendor double-clicks or returns from cancel.
-  const attempt = await atomic(async (db, session) => {
-    const users = db.collection('user');
-    const user = await users.findOne(filter, { session });
-    if (!user || isPremiumVendor(user) || user.stripeSubscriptionId) {
-      throw new AppError(409, 'An existing subscription must end before another checkout.', 'SUBSCRIPTION_EXISTS');
-    }
-    if (user.stripeAttempt) return user.stripeAttempt;
-    const id = randomUUID();
-    await users.updateOne(filter, { $set: { stripeAttempt: id } }, { session });
-    return id;
-  });
+function checkoutParams(vendorId, attempt) {
   const origin = new URL(allowedOrigins[0]).origin;
   const metadata = { vendorId, plan, attempt };
-  const result = await client.checkout.sessions.create({
+  return {
     mode: 'subscription', client_reference_id: vendorId,
     metadata, subscription_data: { metadata },
     line_items: [{ quantity: 1, price_data: {
@@ -67,7 +52,72 @@ async function checkout(req, res) {
     } }],
     success_url: origin + '/payment/success?attempt=' + attempt,
     cancel_url: origin + '/payment/cancel',
-  }, { idempotencyKey: 'wedplan-' + attempt }).catch(error => {
+  };
+}
+
+// Legacy attempts have no saved request. Never replay their key with new parameters.
+async function pendingSession(sessions, vendorId, attempt) {
+  for await (const item of sessions.list({ limit: 100 })) {
+    if (item.metadata?.attempt !== attempt || item.status === 'expired') continue;
+    if (item.livemode !== false || item.metadata.vendorId !== vendorId ||
+        item.metadata.plan !== plan || item.client_reference_id !== vendorId ||
+        item.mode !== 'subscription' || item.status !== 'open') {
+      throw new AppError(409, 'Checkout is awaiting confirmation.', 'CHECKOUT_PENDING');
+    }
+    return item;
+  }
+}
+
+const creating = new Map();
+async function resolveCheckout(sessions, vendorId) {
+  const users = getDb().collection('user');
+  const filter = { _id: new ObjectId(vendorId), role: 'vendor', isBlocked: { $ne: true } };
+  const user = await users.findOne(filter);
+  if (!user || isPremiumVendor(user) || user.stripeSubscriptionId) {
+    throw new AppError(409, 'An existing subscription must end before another checkout.', 'SUBSCRIPTION_EXISTS');
+  }
+  let { stripeAttempt: attempt, stripeCheckout: saved } = user;
+  if (attempt && saved?.sessionId && saved.params.metadata.attempt === attempt) {
+    const current = await sessions.retrieve(saved.sessionId);
+    if (current.livemode !== false || current.metadata?.attempt !== attempt || current.status === 'complete') {
+      throw new AppError(409, 'Checkout is awaiting confirmation.', 'CHECKOUT_PENDING');
+    }
+    if (current.status === 'open') return current;
+    if (current.status !== 'expired') throw new AppError(409, 'Checkout pending.', 'CHECKOUT_PENDING');
+  }
+  // Reconcile before Stripe can prune a key after 24 hours.
+  if (!attempt || saved?.sessionId || saved?.params?.metadata?.attempt !== attempt ||
+      Date.now() - saved.createdAt >= 23 * 3600000) {
+    if (attempt && !saved?.sessionId) {
+      const existing = await pendingSession(sessions, vendorId, attempt);
+      if (existing) return existing;
+    }
+    const previous = attempt ?? null;
+    attempt = randomUUID();
+    saved = { params: checkoutParams(vendorId, attempt), createdAt: Date.now() };
+    const claimed = await users.updateOne({ ...filter, stripeAttempt: previous, stripeSubscriptionId: null },
+      { $set: { stripeAttempt: attempt, stripeCheckout: saved } });
+    if (!claimed.matchedCount) return resolveCheckout(sessions, vendorId);
+  }
+  if (!creating.has(attempt)) {
+    const request = sessions.create(saved.params, { idempotencyKey: 'wedplan-' + attempt })
+      .then(async result => {
+        if (result.livemode === false && result.id) {
+          await users.updateOne({ ...filter, stripeAttempt: attempt },
+            { $set: { stripeCheckout: { ...saved, sessionId: result.id } } });
+        }
+        return result;
+      })
+      .finally(() => creating.delete(attempt));
+    creating.set(attempt, request);
+  }
+  return creating.get(attempt);
+}
+
+async function checkout(req, res) {
+  const client = stripe();
+  const result = await resolveCheckout(client.checkout.sessions, req.auth.user.id).catch(error => {
+    if (error instanceof AppError) throw error;
     // Authentication messages can echo credentials. Log only structured identifiers.
     console.error('Stripe test Checkout Session creation failed', {
       type: /^Stripe[A-Za-z]+Error$/.test(error.type) ? error.type : 'UnknownError',
@@ -101,7 +151,7 @@ async function status(req, res) {
 // Keep the oldest three active listings. Never delete listings or change booking references.
 async function downgrade(db, session, user, ended) {
   const changes = { subscriptionPlan: 'free' };
-  if (ended) Object.assign(changes, { stripeAttempt: null, stripeSubscriptionId: null, subscriptionExpiresAt: null });
+  if (ended) Object.assign(changes, { stripeAttempt: null, stripeCheckout: null, stripeSubscriptionId: null, subscriptionExpiresAt: null });
   await db.collection('user').updateOne({ _id: user._id }, { $set: changes }, { session });
   const services = db.collection(COLLECTIONS.SERVICES);
   const active = await services.find({ vendorId: String(user._id), isActive: true },
@@ -152,7 +202,7 @@ async function applyEvent(event) {
       { session, returnDocument: 'after' });
     if (!user) return;
     if (expired) {
-      if (!user.stripeSubscriptionId) await users.updateOne(filter, { $set: { stripeAttempt: null } }, { session });
+      if (!user.stripeSubscriptionId) await users.updateOne(filter, { $set: { stripeAttempt: null, stripeCheckout: null } }, { session });
       return;
     }
     if (user.stripeSubscriptionId && user.stripeSubscriptionId !== sub) return;

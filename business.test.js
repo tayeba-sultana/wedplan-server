@@ -9,6 +9,7 @@ const rows = { user: [], services: [], bookings: [], transactions: [] };
 function matches(row, filter) {
   return Object.entries(filter).every(([key, value]) => {
     if (key === '$or') return value.some(part => matches(row, part));
+    if (value === null) return row[key] == null;
     if (value?.$lte) return row[key] <= value.$lte;
     if (value?.$in) return value.$in.map(String).includes(String(row[key]));
     if (value?.$ne) return row[key] !== value.$ne;
@@ -316,6 +317,12 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
     process.env.STRIPE_SECRET_KEY = prefix + 'a'.repeat(24);
     assert.equal((await call('vendor/subscription', 'vendor')).available, true);
   }
+  vendor.stripeAttempt = 'legacy-card';
+  const sessions = Object.getPrototypeOf(client.checkout.sessions);
+  const legacy = { status: 'open', livemode: false, mode: 'subscription', client_reference_id: vendorId,
+    metadata: { vendorId, plan: 'wedplan-premium-monthly', attempt: vendor.stripeAttempt },
+    url: 'https://checkout.stripe.com/c/pay/cs_test_legacy' };
+  t.mock.method(sessions, 'list', async function* () { yield legacy; });
   let metadata;
   const logs = t.mock.method(console, 'error', () => {});
   const denied = t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async () => {
@@ -324,7 +331,15 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
       code: 'permission_denied', param: secret, raw: { message: secret },
     });
   });
+  assert.equal((await call(path, 'vendor', 'POST', {})).url, legacy.url);
+  legacy.status = 'complete';
+  await call(path, 'vendor', 'POST', {}, 409);
+  assert.equal(denied.mock.callCount(), 0);
+  legacy.status = 'expired';
   await call(path, 'vendor', 'POST', {}, 502);
+  const first = denied.mock.calls[0].arguments;
+  assert.notEqual(first[1].idempotencyKey, 'wedplan-legacy-card');
+  assert.equal(first[1].idempotencyKey, 'wedplan-' + vendor.stripeAttempt);
   const diagnostic = logs.mock.calls[0].arguments[1];
   assert.equal(diagnostic.requestId, 'req_123');
   assert.equal(diagnostic.status, 403);
@@ -333,7 +348,14 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   assert.doesNotMatch(JSON.stringify(logs.mock.calls.map(c => c.arguments)), /sk_test_|whsec_/);
   denied.mock.restore();
   logs.mock.restore();
-  t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async (input, options) => {
+  const opened = { id: 'cs_test_example', livemode: false, status: 'open',
+    url: 'https://checkout.stripe.com/c/pay/cs_test_example' };
+  t.mock.method(sessions, 'retrieve', async id => {
+    assert.equal(id, opened.id);
+    return { ...opened, metadata };
+  });
+  const create = t.mock.method(sessions, 'create', async (input, options) => {
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(input.mode, 'subscription');
     assert.equal(Object.hasOwn(input, 'payment_method_types'), false);
     assert.equal(Object.hasOwn(input, 'automatic_payment_methods'), false);
@@ -347,10 +369,14 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
     if (metadata) assert.equal(input.metadata.attempt, metadata.attempt);
     metadata = input.subscription_data.metadata;
     assert.equal(options.idempotencyKey, 'wedplan-' + metadata.attempt);
-    return { livemode: false, url: 'https://checkout.stripe.com/c/pay/cs_test_example' };
+    return opened;
   });
-  await call(path, 'vendor', 'POST', { amount: 1, vendorId: 'other' });
+  await Promise.all([call(path, 'vendor', 'POST', { amount: 1, vendorId: 'other' }),
+    call(path, 'vendor', 'POST', {})]);
+  assert.equal(create.mock.callCount(), 1);
+  assert.deepEqual(create.mock.calls[0].arguments, first);
   await call(path, 'vendor', 'POST', {});
+  assert.equal(create.mock.callCount(), 1);
   const status = () => call('vendor/subscription?attempt=' + metadata.attempt, 'vendor');
   assert.equal((await status()).confirmed, false);
 
@@ -420,7 +446,9 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   await call('admin/transactions', 'vendor', 'GET', null, 403);
   const oldAttempt = metadata.attempt;
   metadata = undefined;
-  await call(path, 'vendor', 'POST', {});
+  const count = create.mock.callCount();
+  await Promise.all([call(path, 'vendor', 'POST', {}), call(path, 'vendor', 'POST', {})]);
+  assert.equal(create.mock.callCount(), count + 1);
   assert.notEqual(metadata.attempt, oldAttempt);
   await send('checkout.session.expired', { id: 'cs_test_expired', metadata, livemode: false });
   assert.equal(vendor.stripeAttempt, null);
