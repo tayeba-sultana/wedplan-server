@@ -138,7 +138,13 @@ async function checkout(req, res) {
 async function status(req, res) {
   const vendorId = req.auth.user.id;
   const db = getDb();
-  const user = await db.collection('user').findOne({ _id: new ObjectId(vendorId) });
+  const filter = { _id: new ObjectId(vendorId), role: 'vendor' };
+  let user = await db.collection('user').findOne(filter);
+  if (configured() && user.stripeAttempt && req.query.attempt === user.stripeAttempt &&
+      !user.stripeSubscriptionId && !isPremiumVendor(user)) {
+    await reconcile(stripe(), user);
+    user = await db.collection('user').findOne(filter);
+  }
   const premium = isPremiumVendor(user);
   return ok(res, {
     premium, expiresAt: premium ? user.subscriptionExpiresAt : null,
@@ -173,26 +179,110 @@ async function expireSubscriptions() {
   }
 }
 
-async function applyEvent(event) {
-  const obj = event.data.object;
-  const paid = event.type === 'invoice.payment_succeeded';
-  const expired = event.type === 'checkout.session.expired';
-  const ended = event.type === 'customer.subscription.deleted' ||
-    (event.type === 'customer.subscription.updated' && ['canceled', 'incomplete_expired'].includes(obj.status));
+const stripeId = value => typeof value === 'string' ? value : value?.id;
+
+function hasStripePayment(invoice) {
+  return invoice.payments?.data?.some(p => p.livemode === false && p.status === 'paid' &&
+    p.amount_paid === amount && p.currency === currency && stripeId(p.invoice) === invoice.id &&
+    ((p.payment?.type === 'payment_intent' && stripeId(p.payment.payment_intent)?.startsWith('pi_')) ||
+     (p.payment?.type === 'charge' && stripeId(p.payment.charge)?.startsWith('ch_'))));
+}
+
+async function reconcile(client, user, completed, eventId) {
+  const vendorId = String(user._id);
+  const attempt = user.stripeAttempt;
+  const matches = meta => meta?.vendorId === vendorId && meta.plan === plan && meta.attempt === attempt;
+  const saved = user.stripeCheckout;
+  try {
+    if (saved?.params && !matches(saved.params.metadata)) throw new Error('Saved metadata mismatch');
+    let id = saved?.sessionId || completed?.id;
+    const sessions = client.checkout.sessions;
+    if (!id) {
+      // Older checkouts persisted only the attempt. Never accept a session ID from the browser.
+      for await (const item of sessions.list({ status: 'complete', limit: 100 })) {
+        if (matches(item.metadata)) { id = item.id; break; }
+      }
+      if (!id) return;
+    }
+    if (!id.startsWith('cs_test_') || (completed && completed.id !== id)) throw new Error('Session mismatch');
+    const checkout = await sessions.retrieve(id, { expand: ['invoice.payments', 'subscription'] });
+    if (checkout.id !== id || checkout.livemode !== false || !matches(checkout.metadata)) {
+      throw new Error('Invalid session');
+    }
+    if (checkout.status !== 'complete' || checkout.payment_status !== 'paid') {
+      if (completed) throw new Error('Payment not yet available');
+      return;
+    }
+    const { invoice, subscription } = checkout;
+    const item = subscription?.items?.data?.[0];
+    const details = invoice?.parent?.subscription_details;
+    const line = invoice?.lines?.data?.[0];
+    const paidAt = invoice?.status_transitions?.paid_at;
+    // Subscription Checkout can have a null payment_intent. The paid invoice is the receipt.
+    if (checkout.mode !== 'subscription' || checkout.client_reference_id !== vendorId ||
+        checkout.amount_total !== amount || checkout.currency !== currency ||
+        subscription?.livemode !== false || !subscription.id?.startsWith('sub_') ||
+        subscription.status !== 'active' || !matches(subscription.metadata) ||
+        subscription.items?.data?.length !== 1 || item.price?.recurring?.interval !== 'month' ||
+        item.price.unit_amount !== amount || item.price.currency !== currency || item.quantity !== 1 ||
+        invoice?.livemode !== false || !invoice.id?.startsWith('in_') ||
+        stripeId(subscription.latest_invoice) !== invoice.id ||
+        stripeId(details?.subscription) !== subscription.id || !matches(details.metadata) ||
+        invoice.billing_reason !== 'subscription_create' || invoice.status !== 'paid' ||
+        invoice.amount_paid !== amount || invoice.currency !== currency || !Number.isSafeInteger(paidAt) ||
+        !hasStripePayment(invoice) ||
+        invoice.lines?.data?.length !== 1 || line.amount !== amount ||
+        !Number.isSafeInteger(item.current_period_end) || line.period?.end !== item.current_period_end ||
+        (completed && (stripeId(completed.invoice) !== invoice.id ||
+          stripeId(completed.subscription) !== subscription.id))) {
+      throw new Error('Invalid paid subscription');
+    }
+    await applyBilling('invoice.paid', invoice, eventId, paidAt, id);
+  } catch (error) {
+    console.error('Stripe test checkout verification failed', {
+      reason: ['Saved metadata mismatch', 'Session mismatch', 'Invalid session',
+        'Payment not yet available', 'Invalid paid subscription'].includes(error.message)
+        ? error.message : 'Provider or database failure',
+      code: stripeErrorField(error.code), status: error.statusCode,
+      network: stripeErrorField(error.detail?.code?.toLowerCase()),
+    });
+    throw new AppError(502, 'Could not verify Stripe test checkout.', 'CHECKOUT_VERIFICATION_FAILED');
+  }
+}
+
+async function applyBilling(type, obj, eventId, created, sessionId) {
+  const paid = type === 'invoice.payment_succeeded' || type === 'invoice.paid';
+  // invoice.paid can also mean marked paid out of band.
+  if (type === 'invoice.paid' && !hasStripePayment(obj)) {
+    console.warn('Stripe invoice.paid lacks verified payment details. Waiting for payment_succeeded or checkout verification.');
+    return;
+  }
+  const expired = type === 'checkout.session.expired';
+  const ended = type === 'customer.subscription.deleted' ||
+    (type === 'customer.subscription.updated' && ['canceled', 'incomplete_expired'].includes(obj.status));
   if (!paid && !expired && !ended) return;
   const details = obj.parent?.subscription_details;
   const metadata = paid ? details?.metadata : obj.metadata;
   if (metadata?.plan !== plan || typeof metadata.attempt !== 'string' || !metadata.attempt ||
-      typeof metadata.vendorId !== 'string' || !ObjectId.isValid(metadata.vendorId)) return;
+      typeof metadata.vendorId !== 'string' || !ObjectId.isValid(metadata.vendorId)) {
+    if (paid) console.warn('Stripe invoice ignored because subscription metadata was missing or unrelated');
+    return;
+  }
   const { vendorId, attempt } = metadata;
-  const sub = paid ? details.subscription : obj.id;
-  if (!expired && (typeof sub !== 'string' || !sub.startsWith('sub_'))) return;
+  const sub = paid ? stripeId(details.subscription) : obj.id;
+  if (!expired && (typeof sub !== 'string' || !sub.startsWith('sub_'))) {
+    console.warn('Stripe billing event missing a valid subscription reference');
+    return;
+  }
   const line = obj.lines?.data?.[0];
   if (paid && (obj.status !== 'paid' || obj.amount_paid !== amount || obj.currency !== currency ||
       !['subscription_create', 'subscription_cycle'].includes(obj.billing_reason) ||
       obj.lines?.data?.length !== 1 || line.amount !== amount ||
       !Number.isSafeInteger(line.period?.end) || !Number.isFinite(new Date(line.period.end * 1000).getTime()) ||
-      !obj.id?.startsWith('in_'))) return;
+      !obj.id?.startsWith('in_'))) {
+    console.warn('Stripe invoice failed paid monthly plan validation');
+    return;
+  }
 
   await atomic(async (db, session) => {
     const users = db.collection('user');
@@ -200,7 +290,11 @@ async function applyEvent(event) {
     // Serialize competing invoices, expiry and publication against the same vendor.
     const user = await users.findOneAndUpdate(filter, { $inc: { serviceRevision: 1 } },
       { session, returnDocument: 'after' });
-    if (!user) return;
+    if (!user) {
+      console.warn('Stripe billing ignored because no vendor matched the checkout attempt');
+      return;
+    }
+    if (sessionId && user.stripeCheckout?.sessionId && user.stripeCheckout.sessionId !== sessionId) return;
     if (expired) {
       if (!user.stripeSubscriptionId) await users.updateOne(filter, { $set: { stripeAttempt: null, stripeCheckout: null } }, { session });
       return;
@@ -214,9 +308,9 @@ async function applyEvent(event) {
     if (await transactions.findOne({ _id }, { session })) return;
     const expiresAt = new Date(line.period.end * 1000);
     await transactions.insertOne({
-      _id, transactionId: obj.id, eventId: event.id, subscriptionId: sub, vendorId,
+      _id, transactionId: obj.id, eventId: eventId ?? null, subscriptionId: sub, vendorId,
       provider: 'Stripe test', amount: amount / 100, currency: 'BDT', status: 'paid',
-      createdAt: new Date(event.created * 1000), updatedAt: new Date(),
+      createdAt: new Date(created * 1000), updatedAt: new Date(),
     }, { session });
     if (expiresAt <= new Date() || expiresAt <= user.subscriptionExpiresAt) return;
     await users.updateOne(filter, { $set: {
@@ -236,7 +330,21 @@ async function webhook(req, res) {
   if (event.livemode !== false || event.data?.object?.livemode !== false) {
     throw new AppError(400, 'Only test events are accepted.', 'TEST_ONLY');
   }
-  await applyEvent(event);
+  const obj = event.data.object;
+  if (['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type) &&
+      obj.payment_status === 'paid' && obj.metadata?.plan === plan) {
+    const { vendorId, attempt } = obj.metadata;
+    if (!ObjectId.isValid(vendorId) || typeof attempt !== 'string' || !attempt) {
+      throw new AppError(400, 'Invalid checkout metadata.', 'INVALID_CHECKOUT');
+    }
+    const user = await getDb().collection('user').findOne({
+      _id: new ObjectId(vendorId), role: 'vendor', stripeAttempt: attempt,
+    });
+    if (!user) console.warn('Stripe checkout ignored because no vendor matched the attempt');
+    else if (!user.stripeSubscriptionId) await reconcile(client, user, obj, event.id);
+  } else {
+    await applyBilling(event.type, obj, event.id, event.created);
+  }
   return ok(res, { received: true });
 }
 

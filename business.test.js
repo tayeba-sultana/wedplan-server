@@ -350,8 +350,13 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   logs.mock.restore();
   const opened = { id: 'cs_test_example', livemode: false, status: 'open',
     url: 'https://checkout.stripe.com/c/pay/cs_test_example' };
-  t.mock.method(sessions, 'retrieve', async id => {
+  let verified;
+  t.mock.method(sessions, 'retrieve', async (id, options) => {
     assert.equal(id, opened.id);
+    if (verified) {
+      assert.deepEqual(options.expand, ['invoice.payments', 'subscription']);
+      return verified;
+    }
     return { ...opened, metadata };
   });
   const create = t.mock.method(sessions, 'create', async (input, options) => {
@@ -387,7 +392,7 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
     lines: { data: [{ amount: 50000, period: { end: now + 2592000 } }] },
   };
   async function send(type, object, expected = 200, valid = true) {
-    const body = JSON.stringify({ id: 'evt_' + object.id, type, created: now,
+    const body = JSON.stringify({ id: 'evt_' + object.id, type, created: now, api_version: '2026-12-16.endive',
       livemode: object.livemode, data: { object } });
     const signature = client.webhooks.generateTestHeaderString({ payload: body, secret });
     const result = await request('/api/stripe/webhook', { method: 'POST', body: valid ? body : body + ' ',
@@ -407,6 +412,31 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   await send('checkout.session.async_payment_failed', checkout);
   assert.equal(rows.transactions.length, 0);
   assert.equal((await status()).premium, false);
+  function records(id, sub) {
+    const completed = { id: opened.id, metadata, livemode: false, payment_status: 'paid',
+      status: 'complete', mode: 'subscription', currency: 'bdt', amount_total: 50000,
+      client_reference_id: vendorId, payment_intent: null, invoice: id, subscription: sub };
+    verified = { ...completed,
+      invoice: { ...invoice, id, parent: { subscription_details: { metadata, subscription: sub } },
+        status_transitions: { paid_at: now }, payments: { data: [{ invoice: id, status: 'paid',
+          amount_paid: 50000, currency: 'bdt', livemode: false,
+          payment: { type: 'payment_intent', payment_intent: 'pi_example' } }] } },
+      subscription: { id: sub, metadata, status: 'active', livemode: false, latest_invoice: id,
+        items: { data: [{ current_period_end: now + 2592000, quantity: 1,
+          price: { currency: 'bdt', unit_amount: 50000, recurring: { interval: 'month' } } }] } },
+    };
+    return completed;
+  }
+  const completed = records(invoice.id, 'sub_test');
+  await send('checkout.session.completed', completed, 400, false);
+  verified.invoice.payments.data[0].livemode = true;
+  await send('checkout.session.completed', completed, 502);
+  assert.equal(rows.transactions.length, 0);
+  verified.invoice.payments.data[0].livemode = false;
+  await send('checkout.session.completed', completed);
+  await send('checkout.session.completed', completed);
+  assert.equal(rows.transactions.length, 1);
+  assert.equal(vendor.subscriptionExpiresAt.getTime(), (now + 2592000) * 1000);
   await send(paid, invoice);
   await send(paid, invoice);
   assert.equal(rows.transactions.length, 1);
@@ -445,11 +475,32 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   assert.equal((await call('admin/transactions', 'admin')).transactions.length, 3);
   await call('admin/transactions', 'vendor', 'GET', null, 403);
   const oldAttempt = metadata.attempt;
+  verified = undefined;
   metadata = undefined;
   const count = create.mock.callCount();
   await Promise.all([call(path, 'vendor', 'POST', {}), call(path, 'vendor', 'POST', {})]);
   assert.equal(create.mock.callCount(), count + 1);
   assert.notEqual(metadata.attempt, oldAttempt);
+  const recovered = records('in_retry', 'sub_retry');
+  assert.equal((await call('vendor/subscription?attempt=other', 'vendor')).confirmed, false);
+  verified.metadata = { ...metadata, vendorId: 'other' };
+  await call('vendor/subscription?attempt=' + metadata.attempt, 'vendor', 'GET', null, 502);
+  assert.equal(rows.transactions.length, 3);
+  verified.metadata = metadata;
+  assert.equal((await status()).confirmed, true);
+  assert.equal((await status()).confirmed, true);
+  await send('checkout.session.completed', recovered);
+  await send('invoice.paid', verified.invoice);
+  await send(paid, verified.invoice);
+  assert.equal((await call('admin/transactions', 'admin')).transactions.length, 4);
+  assert.equal(vendor.stripeSubscriptionId, 'sub_retry');
+  const receipt = rows.transactions.find(row => row.transactionId === 'in_retry');
+  assert.equal(receipt.vendorId, vendorId);
+  assert.equal(receipt.createdAt.getTime(), now * 1000);
+  assert.equal(receipt.eventId, null);
+  await send('customer.subscription.deleted', { ...subscription, id: 'sub_retry', metadata });
+  metadata = undefined;
+  await call(path, 'vendor', 'POST', {});
   await send('checkout.session.expired', { id: 'cs_test_expired', metadata, livemode: false });
   assert.equal(vendor.stripeAttempt, null);
 });
