@@ -59,7 +59,7 @@ async function checkout(req, res) {
   const origin = new URL(allowedOrigins[0]).origin;
   const metadata = { vendorId, plan, attempt };
   const result = await client.checkout.sessions.create({
-    mode: 'subscription', payment_method_types: ['card'], client_reference_id: vendorId,
+    mode: 'subscription', client_reference_id: vendorId,
     metadata, subscription_data: { metadata },
     line_items: [{ quantity: 1, price_data: {
       currency, unit_amount: amount, recurring: { interval: 'month' },

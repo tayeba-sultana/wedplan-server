@@ -335,7 +335,8 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   logs.mock.restore();
   t.mock.method(Object.getPrototypeOf(client.checkout.sessions), 'create', async (input, options) => {
     assert.equal(input.mode, 'subscription');
-    assert.deepEqual(input.payment_method_types, ['card']);
+    assert.equal(Object.hasOwn(input, 'payment_method_types'), false);
+    assert.equal(Object.hasOwn(input, 'automatic_payment_methods'), false);
     const origin = new URL(require('./src/config/env').allowedOrigins[0]).origin;
     assert.equal(input.success_url, origin + '/payment/success?attempt=' + input.metadata.attempt);
     assert.equal(input.cancel_url, origin + '/payment/cancel');
@@ -375,7 +376,10 @@ test('Stripe test checkout, signed payments, renewal, expiry and cancellation', 
   await send(paid, invoice, 400, false);
   await send(paid, { ...invoice, livemode: true }, 400);
   await send(paid, { ...invoice, amount_paid: 1 });
-  await send('checkout.session.completed', { metadata, livemode: false });
+  const checkout = { id: 'cs_test_pending', metadata, livemode: false, payment_status: 'unpaid' };
+  await send('checkout.session.completed', checkout);
+  await send('checkout.session.async_payment_failed', checkout);
+  assert.equal(rows.transactions.length, 0);
   assert.equal((await status()).premium, false);
   await send(paid, invoice);
   await send(paid, invoice);
