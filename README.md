@@ -49,9 +49,24 @@ Better Auth manages its own session, account, verification and signing-key data.
 
 Premium costs **৳500 per month**. The server fixes the price at 50,000 minor units and binds Checkout to the authenticated vendor. The webhook receives raw request bytes before the JSON parser. The Stripe SDK verifies the signature and the handler rejects live events.
 
-A matching `invoice.payment_succeeded` event records one receipt per invoice and grants access through the paid period. A redirect cannot activate Premium. Renewal extends the period. A scheduled cancellation preserves paid time, while a terminal cancellation revokes access. The expiry job runs at startup and every minute. It keeps the three oldest active listings and pauses the rest without deleting bookings.
+Verified Stripe Checkout and invoice events are processed
+server-side to record transactions and activate Premium.
+Payment recovery supports the current Stripe API and
+validates the authenticated vendor and checkout attempt.
+Duplicate processing is prevented. A frontend redirect
+alone cannot activate Premium.
 
-**Testing scope.** Automated tests use an isolated database fixture, mocked external providers and locally signed Stripe events. Authorized sandbox credentials were unavailable for a hosted Checkout payment. Missing Stripe credentials disable Checkout while other features remain available. See [webhook setup and event list](API.md#vendor-subscriptions-in-stripe-test-mode).
+Renewal extends the subscription period, while cancellation
+and expiration are handled securely. When Premium expires,
+the three oldest active listings remain published and
+additional listings are paused without deleting bookings.
+
+**Testing scope.** Automated tests cover signed webhook
+events, duplicate protection, payment recovery and live-mode
+rejection. A successful Stripe sandbox payment was verified,
+with Premium activation and a paid BDT 500 transaction
+confirmed on the deployed application. The temporary sandbox
+has a limited lifetime. No real payments are processed.
 
 ## Technology
 
